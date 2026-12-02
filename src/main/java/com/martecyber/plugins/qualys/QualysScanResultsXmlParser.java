@@ -1,5 +1,6 @@
 package com.martecyber.plugins.qualys;
 
+import com.martecyber.ares.imports.parsers.XmlRawCapture;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.martecyber.ares.imports.ImportParser;
 import com.martecyber.ares.imports.ParseResult;
@@ -65,16 +66,24 @@ public class QualysScanResultsXmlParser implements ImportParser {
         String currentCatPort = null;
         String currentCatProtocol = "tcp";
 
+        // <HEADER><KEY value="DATE">: when this scan ran, the last time its findings were seen.
+        boolean inScanDate = false;
+        java.time.OffsetDateTime scanDate = null;
+
         boolean inFinding = false;
         String findingCategory = null; // "VULN" or "PRACTICE"
         Finding cur = null;
+        XmlRawCapture capture = null;
         StringBuilder text = new StringBuilder();
 
         while (r.hasNext()) {
             int ev = r.next();
+            if (capture != null) capture.accept(r, ev);
             if (ev == XMLStreamConstants.START_ELEMENT) {
                 String tag = r.getLocalName();
                 text.setLength(0);
+
+                if ("KEY".equals(tag)) inScanDate = "DATE".equals(r.getAttributeValue(null, "value"));
 
                 switch (tag) {
                     case "IP" -> {
@@ -99,24 +108,20 @@ public class QualysScanResultsXmlParser implements ImportParser {
                         cur.cveIds = r.getAttributeValue(null, "cveid");
                         cur.port = currentCatPort;
                         cur.protocol = currentCatProtocol;
-                        // Every attribute this element carries, not just the 3 this parser's own
-                        // logic reads — see emit()'s rawData.
-                        for (int i = 0; i < r.getAttributeCount(); i++) {
-                            cur.raw.put(r.getAttributeLocalName(i), r.getAttributeValue(i));
-                        }
+                        capture = new XmlRawCapture(r);
                     }
                     default -> { /* INFO/SERVICE/other tags: no-op, not imported as detections */ }
                 }
             } else if (ev == XMLStreamConstants.CHARACTERS || ev == XMLStreamConstants.CDATA) {
-                if (inFinding) text.append(r.getText());
+                if (inFinding || inScanDate) text.append(r.getText());
             } else if (ev == XMLStreamConstants.END_ELEMENT) {
                 String tag = r.getLocalName();
+                if (inScanDate && "KEY".equals(tag)) {
+                    scanDate = ScannerParserUtils.parseTimestamp(text.toString());
+                    inScanDate = false;
+                }
                 if (inFinding && cur != null) {
                     String val = text.toString().trim();
-                    // Every child element's text, not just TITLE/DIAGNOSIS/SOLUTION — see
-                    // emit()'s rawData. "VULN"/"PRACTICE" excluded: that's this element's own
-                    // closing tag, whose accumulated text is just inter-element whitespace.
-                    if (!val.isBlank() && !"VULN".equals(tag) && !"PRACTICE".equals(tag)) cur.raw.put(tag, val);
                     switch (tag) {
                         case "TITLE" -> cur.title = val;
                         case "DIAGNOSIS" -> cur.diagnosis = val;
@@ -124,6 +129,8 @@ public class QualysScanResultsXmlParser implements ImportParser {
                     }
                 }
                 if (("VULN".equals(tag) || "PRACTICE".equals(tag)) && inFinding) {
+                    cur.element = capture.value();
+                    capture = null;
                     emit(currentIp, currentHostname, cur, result);
                     inFinding = false;
                     findingCategory = null;
@@ -133,6 +140,7 @@ public class QualysScanResultsXmlParser implements ImportParser {
             }
         }
         r.close();
+        for (ParsedDetection detection : result.getDetections()) detection.setLastSeen(scanDate);
         return result;
     }
 
@@ -151,7 +159,7 @@ public class QualysScanResultsXmlParser implements ImportParser {
         raw.put("ip", ip);
         raw.put("hostname", hostname);
         raw.put("category", f.category);
-        raw.put("finding", f.raw);
+        raw.put("finding", f.element);
         String rawData;
         try { rawData = MAPPER.writeValueAsString(raw); } catch (Exception e) { rawData = "{}"; }
 
@@ -187,6 +195,6 @@ public class QualysScanResultsXmlParser implements ImportParser {
         String title;
         String diagnosis;
         String solution;
-        Map<String, String> raw = new LinkedHashMap<>();
+        Object element;
     }
 }

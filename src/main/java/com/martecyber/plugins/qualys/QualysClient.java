@@ -1,5 +1,6 @@
 package com.martecyber.plugins.qualys;
 
+import com.martecyber.ares.imports.parsers.XmlRawCapture;
 import com.martecyber.ares.integrations.tools.IntegrationClient;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -114,8 +115,10 @@ public class QualysClient implements IntegrationClient {
         String auth = basicAuthHeader(creds);
         List<String> pages = new ArrayList<>();
 
+        // Without "status" the API leaves Fixed detections out, so they would never close here.
         String nextUrl = urls.vmdrBase()
-            + "/api/2.0/fo/asset/host/vm/detection/?action=list&show_asset_id=1&truncation_limit=1000";
+            + "/api/2.0/fo/asset/host/vm/detection/?action=list&show_asset_id=1&truncation_limit=1000"
+            + "&status=New,Active,Re-Opened,Fixed&include_ignored=1";
         int guard = 0;
         while (nextUrl != null && guard++ < 500) {
             HttpResponse<String> resp = http.send(get(nextUrl, auth, "text/xml"), HttpResponse.BodyHandlers.ofString());
@@ -149,7 +152,7 @@ public class QualysClient implements IntegrationClient {
      * the separate KnowledgeBase ({@code /knowledge_base/vuln/}) API and must be joined by QID.
      */
     public record KbEntry(String title, java.math.BigDecimal cvssScore, String cvssVector,
-                           String cvssVersion, List<String> cveIds) {}
+                           String cvssVersion, List<String> cveIds, Object raw) {}
 
     /** Batches QIDs (Qualys's {@code ids} param accepts a comma-separated list, but very large
      *  syncs could exceed practical URL length) into chunks of 200 per call. */
@@ -191,15 +194,17 @@ public class QualysClient implements IntegrationClient {
         boolean inCvss = false, inCvssV3 = false, inCveList = false;
         List<String> cveIds = new ArrayList<>();
         StringBuilder text = new StringBuilder();
+        XmlRawCapture capture = null;
         java.util.Deque<String> stack = new java.util.ArrayDeque<>();
 
         while (r.hasNext()) {
             int ev = r.next();
+            if (capture != null) capture.accept(r, ev);
             if (ev == javax.xml.stream.XMLStreamConstants.START_ELEMENT) {
                 String tag = r.getLocalName();
                 stack.push(tag);
                 text.setLength(0);
-                if ("VULN".equals(tag)) { qid = null; title = null; cvssBase = null; cvss3Base = null; cveIds = new ArrayList<>(); }
+                if ("VULN".equals(tag)) { capture = new XmlRawCapture(r); qid = null; title = null; cvssBase = null; cvss3Base = null; cveIds = new ArrayList<>(); }
                 else if ("CVSS".equals(tag)) inCvss = true;
                 else if ("CVSS_V3".equals(tag)) inCvssV3 = true;
                 else if ("CVE_LIST".equals(tag)) inCveList = true;
@@ -229,8 +234,10 @@ public class QualysClient implements IntegrationClient {
                             } else if (cvssBase != null && !cvssBase.isBlank()) {
                                 try { score = new java.math.BigDecimal(cvssBase); version = "CVSS 2.0"; } catch (Exception ignored) {}
                             }
-                            out.put(qid, new KbEntry(title, score, vector, version, cveIds));
+                            out.put(qid, new KbEntry(title, score, vector, version, cveIds,
+                                capture != null ? capture.value() : null));
                         }
+                        capture = null;
                     }
                     default -> { /* other KB fields not needed */ }
                 }

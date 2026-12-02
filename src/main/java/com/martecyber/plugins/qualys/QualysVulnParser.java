@@ -1,5 +1,6 @@
 package com.martecyber.plugins.qualys;
 
+import com.martecyber.ares.imports.parsers.XmlRawCapture;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.martecyber.ares.assets.AssetLinkType;
 import com.martecyber.ares.assets.AssetType;
@@ -93,21 +94,21 @@ public class QualysVulnParser {
         String title = (kb != null && kb.title() != null && !kb.title().isBlank())
             ? kb.title() : "Qualys QID " + det.qid;
         String state = mapState(det.status);
+        if (!"fixed".equals(state) && "1".equals(det.raw.get("IS_IGNORED"))) state = "accepted";
 
-        // The complete DETECTION element Qualys returned (every tag it had, not the handful this
-        // parser's own logic reads) plus the enclosing HOST's own fields for context — not the
-        // KnowledgeBase title/CVE/CVSS enrichment, deliberately: that's a second, Ares-side API
-        // call this parser makes on its own, not part of what Qualys itself reported for this
-        // detection, so it stays out of raw_data (title/severity/CVSS already surface it
-        // elsewhere on the detection itself).
+        // Everything Qualys returned: the host, the detection and the QID's whole KnowledgeBase
+        // entry (diagnosis, consequence, solution, references...).
         Map<String, Object> raw = new LinkedHashMap<>();
-        raw.put("host", host.raw);
-        raw.put("detection", det.raw);
+        raw.put("host", host.element);
+        raw.put("detection", det.element);
+        if (kb != null && kb.raw() != null) raw.put("knowledgeBase", kb.raw());
         String rawData;
         try { rawData = objectMapper.writeValueAsString(raw); } catch (Exception e) { rawData = "{}"; }
 
         ParsedDetection pd = new ParsedDetection(
             title, severity, null, hostId, sourceTemplateId, rawData, state);
+        pd.setLastSeen(com.martecyber.ares.imports.parsers.ScannerParserUtils.parseTimestamp(
+            det.raw.get("LAST_FOUND_DATETIME")));
         if (kb != null && kb.cvssScore() != null) {
             pd.setCvssScore(kb.cvssScore());
             pd.setCvssVector(kb.cvssVector());
@@ -143,13 +144,10 @@ public class QualysVulnParser {
 
     private interface DetectionConsumer { void accept(Host host, Detection det); }
 
-    // `raw` on both holds EVERY tag/value pair actually seen for that HOST/DETECTION element,
-    // not just the ones this parser's own logic needs (id/ip/dns, qid/severity/port/...) — see
-    // emit()'s rawData, which serializes these instead of a hand-picked field subset, so any
-    // Qualys-reported context this parser doesn't itself act on (dates, ssl flag, results text,
-    // etc.) still reaches an operator via the detection's raw_data.
-    private static class Host { String id; String ip; String dns; Map<String, String> raw = new LinkedHashMap<>(); }
-    private static class Detection { String qid; String type; String severity; String port; String protocol; String status; Map<String, String> raw = new LinkedHashMap<>(); }
+    // `raw` holds the flat tag values this parser's own logic reads; `element` is the complete,
+    // nested element that goes into the detection's raw data.
+    private static class Host { Object element; String id; String ip; String dns; Map<String, String> raw = new LinkedHashMap<>(); }
+    private static class Detection { Object element; String qid; String type; String severity; String port; String protocol; String status; Map<String, String> raw = new LinkedHashMap<>(); }
 
     /** Streams one Host List Detection page, invoking {@code consumer} once per DETECTION. */
     private void walk(String xml, DetectionConsumer consumer) throws Exception {
@@ -160,17 +158,25 @@ public class QualysVulnParser {
 
         Host host = null;
         Detection det = null;
+        XmlRawCapture hostCapture = null;
+        XmlRawCapture detectionCapture = null;
         boolean inDetection = false;
         StringBuilder text = new StringBuilder();
 
         while (r.hasNext()) {
             int ev = r.next();
+            if (hostCapture != null) hostCapture.accept(r, ev);
+            if (detectionCapture != null) detectionCapture.accept(r, ev);
             if (ev == XMLStreamConstants.START_ELEMENT) {
                 String tag = r.getLocalName();
                 text.setLength(0);
                 switch (tag) {
-                    case "HOST" -> host = new Host();
-                    case "DETECTION" -> { inDetection = true; det = new Detection(); }
+                    case "HOST" -> { host = new Host(); hostCapture = new XmlRawCapture(r, "DETECTION_LIST"); }
+                    case "DETECTION" -> {
+                        inDetection = true;
+                        det = new Detection();
+                        detectionCapture = new XmlRawCapture(r);
+                    }
                     default -> { /* accumulate text below */ }
                 }
             } else if (ev == XMLStreamConstants.CHARACTERS || ev == XMLStreamConstants.CDATA) {
@@ -195,7 +201,12 @@ public class QualysVulnParser {
                         case "PROTOCOL" -> det.protocol = val;
                         case "STATUS" -> det.status = val;
                         case "DETECTION" -> {
-                            if (host != null) consumer.accept(host, det);
+                            if (host != null) {
+                                host.element = hostCapture.value();
+                                det.element = detectionCapture.value();
+                                consumer.accept(host, det);
+                            }
+                            detectionCapture = null;
                             inDetection = false;
                             det = null;
                         }
