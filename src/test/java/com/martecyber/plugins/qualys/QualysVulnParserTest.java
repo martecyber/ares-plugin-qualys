@@ -56,12 +56,13 @@ class QualysVulnParserTest {
 
         String page = "<R><HOST><ID>7</ID><IP>10.0.0.1</IP><DETECTION_LIST>" + detection("1", "Active", 0)
             + detection("2", "Active", 0) + "</DETECTION_LIST></HOST></R>";
-        var kb = new QualysClient.KbEntry("T", null, null, null, List.of(), Map.of("SOLUTION", "patch"));
+        var kb = new QualysClient.KbEntry("T", null, null, null, List.of(), Map.of("SOLUTION", "patch"), "diag", "patch");
         var detections = new QualysVulnParser(new ObjectMapper()).parseDetections(List.of(page), Map.of("2", kb)).getDetections();
         var raw = new ObjectMapper().readTree(detections.get(1).getRawData());
         assertEquals("2", raw.path("detection").path("QID").asText());
         assertEquals("7", raw.path("host").path("ID").asText());
         assertTrue(raw.path("host").path("DETECTION_LIST").isMissingNode());
         assertEquals("patch", raw.path("knowledgeBase").path("SOLUTION").asText());
+        assertEquals("diag\n\nSolution: patch", detections.get(1).getDescription());
     }
 }

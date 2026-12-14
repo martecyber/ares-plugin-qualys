@@ -131,7 +131,7 @@ public class QualysScanResultsXmlParser implements ImportParser {
                 if (("VULN".equals(tag) || "PRACTICE".equals(tag)) && inFinding) {
                     cur.element = capture.value();
                     capture = null;
-                    emit(currentIp, currentHostname, cur, result);
+                    emit(currentIp, currentHostname, cur, result, seen);
                     inFinding = false;
                     findingCategory = null;
                     cur = null;
@@ -144,7 +144,7 @@ public class QualysScanResultsXmlParser implements ImportParser {
         return result;
     }
 
-    private void emit(String ip, String hostname, Finding f, ParseResult result) {
+    private void emit(String ip, String hostname, Finding f, ParseResult result, Set<String> seen) {
         if (ip == null || ip.isBlank() || f == null || f.qid == null) return;
 
         String portLabel = (f.port != null && !f.port.isBlank()) ? f.port : "general";
@@ -164,8 +164,15 @@ public class QualysScanResultsXmlParser implements ImportParser {
         try { rawData = MAPPER.writeValueAsString(raw); } catch (Exception e) { rawData = "{}"; }
 
         String assetIdentifier = "host-" + ip;
-        result.addDetection(new ParsedDetection(
-            title, severity, f.diagnosis, assetIdentifier, sourceTemplateId, rawData));
+        ParsedDetection detection = new ParsedDetection(title, severity,
+            QualysText.describe(f.diagnosis, f.solution), assetIdentifier, sourceTemplateId, rawData);
+        // A finding bound to a port is detected at that service; the host stays what it affects.
+        Integer port = QualysText.parsePort(f.port);
+        if (port != null) {
+            ScannerParserUtils.emitService(ip, port, f.protocol, null, result, seen);
+            detection.detectedOnService(ip + ":" + port + "/" + f.protocol, port, f.protocol);
+        }
+        result.addDetection(detection);
     }
 
     /** Qualys's own QID severity scale is 1 (Minimal) .. 5 (Urgent) — not CVSS, mapped

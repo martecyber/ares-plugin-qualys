@@ -152,7 +152,8 @@ public class QualysClient implements IntegrationClient {
      * the separate KnowledgeBase ({@code /knowledge_base/vuln/}) API and must be joined by QID.
      */
     public record KbEntry(String title, java.math.BigDecimal cvssScore, String cvssVector,
-                           String cvssVersion, List<String> cveIds, Object raw) {}
+                           String cvssVersion, List<String> cveIds, Object raw,
+                           String diagnosis, String solution) {}
 
     /** Batches QIDs (Qualys's {@code ids} param accepts a comma-separated list, but very large
      *  syncs could exceed practical URL length) into chunks of 200 per call. */
@@ -190,7 +191,7 @@ public class QualysClient implements IntegrationClient {
         factory.setProperty(javax.xml.stream.XMLInputFactory.SUPPORT_DTD, false);
         var r = factory.createXMLStreamReader(new java.io.ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
 
-        String qid = null, title = null, cvssBase = null, cvss3Base = null;
+        String qid = null, title = null, cvssBase = null, cvss3Base = null, diagnosis = null, solution = null;
         boolean inCvss = false, inCvssV3 = false, inCveList = false;
         List<String> cveIds = new ArrayList<>();
         StringBuilder text = new StringBuilder();
@@ -204,7 +205,7 @@ public class QualysClient implements IntegrationClient {
                 String tag = r.getLocalName();
                 stack.push(tag);
                 text.setLength(0);
-                if ("VULN".equals(tag)) { capture = new XmlRawCapture(r); qid = null; title = null; cvssBase = null; cvss3Base = null; cveIds = new ArrayList<>(); }
+                if ("VULN".equals(tag)) { capture = new XmlRawCapture(r); qid = null; title = null; cvssBase = null; cvss3Base = null; diagnosis = null; solution = null; cveIds = new ArrayList<>(); }
                 else if ("CVSS".equals(tag)) inCvss = true;
                 else if ("CVSS_V3".equals(tag)) inCvssV3 = true;
                 else if ("CVE_LIST".equals(tag)) inCveList = true;
@@ -217,6 +218,8 @@ public class QualysClient implements IntegrationClient {
                 switch (tag) {
                     case "QID" -> qid = val;
                     case "TITLE" -> title = val;
+                    case "DIAGNOSIS" -> diagnosis = val;
+                    case "SOLUTION" -> solution = val;
                     case "CVSS_BASE" -> cvssBase = val;
                     case "CVSS3_BASE" -> cvss3Base = val;
                     case "BASE" -> {
@@ -235,7 +238,7 @@ public class QualysClient implements IntegrationClient {
                                 try { score = new java.math.BigDecimal(cvssBase); version = "CVSS 2.0"; } catch (Exception ignored) {}
                             }
                             out.put(qid, new KbEntry(title, score, vector, version, cveIds,
-                                capture != null ? capture.value() : null));
+                                capture != null ? capture.value() : null, diagnosis, solution));
                         }
                         capture = null;
                     }

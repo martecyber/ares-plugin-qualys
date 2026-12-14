@@ -85,8 +85,11 @@ class QualysScanResultsXmlParserTest {
         ParsedDetection d = parse(XML).getDetections().stream()
             .filter(x -> "SSL Vulnerability".equals(x.getTitle())).findFirst().orElseThrow();
         assertEquals("critical", d.getSeverity());
-        assertEquals("Detailed diagnosis text.", d.getDescription());
-        assertEquals("host-10.0.0.1", d.getAssetIdentifier());
+        assertEquals("Detailed diagnosis text.\n\nSolution: Apply patch.", d.getDescription());
+        // Bound to its port: detected at the service, affecting and identified by the host.
+        assertEquals("10.0.0.1:443/tcp", d.getAssetIdentifier());
+        assertEquals("host-10.0.0.1", d.getAffectsIdentifier());
+        assertEquals("host-10.0.0.1", d.getIdentityAssetIdentifier());
         assertEquals("38170@443/tcp", d.getSourceTemplateId());
         assertTrue(d.getRawData().contains("Apply patch."));
     }

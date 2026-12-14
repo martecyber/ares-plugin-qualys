@@ -17,6 +17,7 @@ import javax.xml.stream.XMLStreamReader;
 import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import com.martecyber.ares.imports.parsers.ScannerParserUtils;
 import java.util.*;
 
 /**
@@ -58,9 +59,10 @@ public class QualysVulnParser {
     public ParseResult parseDetections(List<String> pages, Map<String, QualysClient.KbEntry> kb) throws Exception {
         ParseResult result = new ParseResult();
         int[] count = {0};
+        Set<String> seen = new HashSet<>();
         for (String page : pages) {
             walk(page, (host, det) -> {
-                emit(host, det, kb.get(det.qid), result);
+                emit(host, det, kb.get(det.qid), result, seen);
                 count[0]++;
             });
         }
@@ -68,7 +70,7 @@ public class QualysVulnParser {
         return result;
     }
 
-    private void emit(Host host, Detection det, QualysClient.KbEntry kb, ParseResult result) {
+    private void emit(Host host, Detection det, QualysClient.KbEntry kb, ParseResult result, Set<String> seen) {
         if (host.ip == null || host.ip.isBlank() || det.qid == null) return;
         String hostId = "host-" + host.ip;
 
@@ -106,7 +108,14 @@ public class QualysVulnParser {
         try { rawData = objectMapper.writeValueAsString(raw); } catch (Exception e) { rawData = "{}"; }
 
         ParsedDetection pd = new ParsedDetection(
-            title, severity, null, hostId, sourceTemplateId, rawData, state);
+            title, severity, kb != null ? QualysText.describe(kb.diagnosis(), kb.solution()) : null,
+            hostId, sourceTemplateId, rawData, state);
+        // A finding bound to a port is detected at that service; the host stays what it affects.
+        Integer portNumber = QualysText.parsePort(det.port);
+        if (portNumber != null) {
+            ScannerParserUtils.emitService(host.ip, portNumber, proto, null, result, seen);
+            pd.detectedOnService(host.ip + ":" + portNumber + "/" + proto, portNumber, proto);
+        }
         pd.setLastSeen(com.martecyber.ares.imports.parsers.ScannerParserUtils.parseTimestamp(
             det.raw.get("LAST_FOUND_DATETIME")));
         if (kb != null && kb.cvssScore() != null) {
